@@ -281,6 +281,17 @@ class RobotClient:
         query = urllib.parse.urlencode({k: v for k, v in (("to", to), ("from", frm), ("floor", floor)) if v is not None})
         return self.call("GET", f"/v1/directions?{query}")
 
+    def own_route(self, to=None, passages=None, frm=None, floor=None):
+        """For a fleet that works in the building and plans its own way: tell the building the route before driving
+        it. `to`: where it's going, as directions() takes it; `passages`: the doors, elevator rides and crossings it
+        means to ask for, in order, a door or crossing by its ID and a ride as {"resource_id", "from_floor",
+        "to_floor"}. The answer lists each step, one the building would refuse now carrying `refused` (reason,
+        reason_code, retry_after), and counts them in `conflicts`. Recorded as the robot's trip either way; it opens
+        nothing, so ask for each passage as usual. If a step closes later, notices() says `own route blocked`, naming
+        it. A visiting robot is refused (not_permitted)."""
+        body = {k: v for k, v in (("to", to), ("passages", passages), ("from", frm), ("floor", floor)) if v is not None}
+        return self.call("POST", "/v1/directions", body)
+
     def position(self, floor, x, z, heading=None, speed=None):
         """Optional: where the robot is now, x and z from 0 to 1 across the floor plate. Live on the owner's screen for
         15 s, and kept as the robot's trail (a point each metre it moves or floor it changes to, with its time),
@@ -291,13 +302,17 @@ class RobotClient:
         more = {k: v for k, v in (("heading", heading), ("speed", speed)) if v is not None}
         return self.call("POST", "/v1/position", {"floor": floor, "x": x, "z": z, **more})
 
-    def online(self, battery=None, state=None, software=None):
+    def online(self, battery=None, state=None, software=None, loaded=None):
         """Still here, between other calls (about every 30 s), with the battery (0 to 1) and state (idle, working,
         charging, error, manual: a person is driving it, or stopped: its stop is pressed or its own safety has stopped
         it) if you have them. Any signed call counts; 60 s without one shows the robot offline.
         software: the robot's software version (40 characters at most); when it changes, the owner is asked to
-        rerun its conformance test."""
-        body = {k: v for k, v in (("battery", battery), ("state", state), ("software", software)) if v is not None}
+        rerun its conformance test. loaded: the floor files the robot drives by now, each by the version the building
+        gave it: {"floor": "2", "keepout": "<version>", "zones": "<version>"}, or the floor's whole entry from
+        GET /v1/ros/floors' `layers` as the robot has it, so the building's people see it has the rules in force, or
+        that it's still on older ones."""
+        body = {k: v for k, v in (("battery", battery), ("state", state), ("software", software), ("loaded", loaded))
+                if v is not None}
         return self.call("POST", "/v1/heartbeat", body)
 
     def map_position(self, floor, map_x, map_y, heading=None, speed=None):

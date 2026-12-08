@@ -1,5 +1,17 @@
 # Changelog: the Plynth robot kit
 
+## 0.6.4, 2026-12-07
+
+- `own_route(to, passages)`: a fleet that works in the building and plans its own way tells the building the route
+  before it drives (`POST /v1/directions`). The answer names each step the building would refuse now. If a step
+  closes later, `notices()` says `own route blocked`, with the step.
+- `online(loaded=...)`: the floor files your robot drives by, each by the version the building gave it
+  (`{"floor": "2", "keepout": "<version>", "zones": "<version>"}`, or the floor's whole entry from
+  `GET /v1/ros/floors`' `layers`), so the building's people see it has the rules in force. A gateway older than it
+  ignores the field.
+- The ROS 2 node's README installs this version's wheel.
+- Nothing else the kit sends or does changes.
+
 ## 0.6.3, 2026-11-12
 
 - `plynth.watch`: `pose()` may end with `{"heading": radians, "speed": metres a second}`, each optional, and the watch
