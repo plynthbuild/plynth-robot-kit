@@ -1,5 +1,19 @@
 # Changelog: the Plynth robot kit
 
+## 0.6.5, 2026-12-07
+
+From running a real Nav2 stack on the building's files.
+
+- `building_position(floor, x_m, y_m)`: where your robot is in the building's own metres, for one that runs on the
+  building's frame as its map (no map of its own to place). `plynth.watch` takes it as a
+  `("building", floor, x_m, y_m)` pose, and the ROS 2 node as `-p frame:=building`. Before, the guide said to send
+  `x_m` and `y_m` and the kit had no call for them.
+- `plynth.watch` sends `loaded`: set `watch.loaded` to the floor files your robot drives by, and it tells the
+  building at once and every 30 seconds. The ROS 2 node takes it as JSON on `/plynth/loaded`.
+- `online(loaded=...)`'s floor entry from `layers` needs `floor` added (`{"floor": "2", **layers["2"]}`): the entry
+  alone names no floor and is refused. The docstring now says so.
+- The ROS 2 node's README installs this version's wheel.
+
 ## 0.6.4, 2026-12-07
 
 - `own_route(to, passages)`: a fleet that works in the building and plans its own way tells the building the route

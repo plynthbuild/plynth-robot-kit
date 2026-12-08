@@ -309,8 +309,9 @@ class RobotClient:
         software: the robot's software version (40 characters at most); when it changes, the owner is asked to
         rerun its conformance test. loaded: the floor files the robot drives by now, each by the version the building
         gave it: {"floor": "2", "keepout": "<version>", "zones": "<version>"}, or the floor's whole entry from
-        GET /v1/ros/floors' `layers` as the robot has it, so the building's people see it has the rules in force, or
-        that it's still on older ones."""
+        GET /v1/ros/floors' `layers` as the robot has it with "floor" added ({"floor": "2", **layers["2"]}: the entry
+        alone names no floor and is refused), so the building's people see it has the rules in force, or that it's
+        still on older ones."""
         body = {k: v for k, v in (("battery", battery), ("state", state), ("software", software), ("loaded", loaded))
                 if v is not None}
         return self.call("POST", "/v1/heartbeat", body)
@@ -322,6 +323,15 @@ class RobotClient:
         gateway turns into the building's; speed: metres a second."""
         more = {k: v for k, v in (("heading", heading), ("speed", speed)) if v is not None}
         return self.call("POST", "/v1/position", {"floor": floor, "map_x": map_x, "map_y": map_y, **more})
+
+    def building_position(self, floor, x_m, y_m, heading=None, speed=None):
+        """Optional: where the robot is in the building's own metres, x_m east and y_m north of the floor plate's
+        south-west corner: the frame plynth/<floor> the ROS 2 files and trip packages are in. For a robot that runs
+        on the building's frame as its map (one with no map of the building, on its trip's map; a simulator on the
+        floor map): its pose there is these already, and no map needs placing. Kept as position()'s are. heading:
+        radians anticlockwise from east; speed: metres a second."""
+        more = {k: v for k, v in (("heading", heading), ("speed", speed)) if v is not None}
+        return self.call("POST", "/v1/position", {"floor": floor, "x_m": x_m, "y_m": y_m, **more})
 
     def health(self):
         return self.call("GET", "/v1/health", signed=False)

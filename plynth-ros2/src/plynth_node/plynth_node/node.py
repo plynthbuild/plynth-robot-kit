@@ -9,7 +9,10 @@ Where the robot is, in a building: its localizer's pose, from `pose_topic` (amcl
 by default, heard as AMCL keeps it, transient_local; `pose_type` pose for a PoseStamped), in metres in the fleet's own
 map, which the building has placed on its floor (a frame for your company); sent every `period` seconds, and only from
 a pose in that map's frame (`map_frame`, map). On `floor`, until a ride arrives at another, as the building records it
-(or set `floor` while it runs). No pose within POSE_WAIT_S of starting is logged, with what the node listens for. For
+(or set `floor` while it runs). No pose within POSE_WAIT_S of starting is logged, with what the node listens for. A
+robot that runs on the building's own frame as its map (it loaded the building's floor map or its trip's map as its
+map, and publishes map to plynth/<floor> with every value 0) has no map to place: `frame` building sends the same pose
+as the building's own metres. For
 the sandbox only, and refused anywhere else, its defaults there as in kit 0.3.0: `frame` plate, and on the plate
 `pose_type` odometry (a nav_msgs/Odometry, on odom, which drifts with every metre), placed on the floor plate by hand:
 `origin_x` and `origin_z` (0 to 1, where the robot frame's origin is on the plate), `yaw` (radians, the robot frame's x
@@ -30,6 +33,11 @@ true while /plynth/held lists the emergency in clearing counts, and a true said 
 `zero_twist` also publishes a zero Twist on `cmd_vel_topic` while held. The lock and zero_twist are software holds a
 robot company installs by choice, inside its own robot and beneath the robot's own safety layer: never safety
 functions.
+
+The floor files the robot drives by: whatever loads them into the robot's navigation publishes, on /plynth/loaded
+(std_msgs/String, latched), the floor's entry from GET /v1/ros/floors' `layers` with "floor" added, as JSON:
+{"floor": "1", "keepout": "<version>", ...}. The node says so to the building with a heartbeat, at once and every 30 s,
+so its people see the robot has the rules in force.
 
 Also, latched: /plynth/held (std_msgs/String, JSON {"held", "why", "clearing"}), /plynth/notices and /plynth/keepouts
 (the keep-out zones on the robot's floors, JSON). Keep the robot's own safety controls, and its remote, in a person's
@@ -90,12 +98,12 @@ class PlynthNode(Node):
         plate = self.frame == "plate"  # the pose's defaults follow the frame: on the plate, odometry on odom (0.3.0)
         kind = p("pose_type", "odometry" if plate else "pose_cov")
         topic = p("pose_topic", "odom" if plate else "amcl_pose")
-        if self.frame not in ("map", "plate"):
-            raise ValueError("frame is map or plate")
+        if self.frame not in ("map", "plate", "building"):
+            raise ValueError("frame is map, building or plate")
         hand = {name: p(name, None) for name in PLATE}  # the plate's, set by hand: None where they aren't
         if not plate and (given := [name for name, value in hand.items() if value is not None]):
             raise ValueError(f"{', '.join(given)} place a pose on the floor plate (frame plate, the sandbox's), and are"
-                             " ignored in your own map (frame map): drop them, or on the sandbox set frame plate")
+                             f" ignored in a map (frame {self.frame}): drop them, or on the sandbox set frame plate")
         ox, oz, self.yaw, w, d = (float(PLATE[name] if value is None else value) for name, value in hand.items())
         self.origin, self.plate = (ox, oz), (w, d)
         used = [(what, why) for (what, why), on in zip(SANDBOX_ONLY, (plate, kind == "odometry")) if on]
@@ -122,6 +130,7 @@ class PlynthNode(Node):
         self.watch = Watch(self.robot, on_hold=self._on_hold, pose=self._where, every=float(p("period", 1.0)),
                            on_notices=self._on_notices, on_passage=self._on_passage)
         self.watch.start()  # once self.watch is there: its first notices use it
+        self.create_subscription(String, "plynth/loaded", self._loaded, latched)
         self.create_timer(1.0 / self.hz, self._tick)
         self.get_logger().info(f"Connected as {self.robot.robot_id} to {self.robot.base_url}; /plynth/hold at"
                                f" {self.hz:g} Hz; if the link is lost: {self.watch.rule['action']}"
@@ -168,6 +177,16 @@ class PlynthNode(Node):
                                  if latched else 10)
         self.listening = f"{topic} (a {Msg.__name__}, pose_type {kind}{', transient_local' if latched else ''})"
 
+    def _loaded(self, msg):
+        """The floor files the robot's navigation has loaded, as JSON on /plynth/loaded: the watch tells the building."""
+        try:
+            loaded = json.loads(msg.data)
+            if not isinstance(loaded, dict):
+                raise ValueError(loaded)
+            self.watch.loaded = loaded
+        except ValueError:  # said, never silent
+            self.get_logger().warn("/plynth/loaded isn't a JSON object: send {\"floor\": \"1\", \"keepout\": \"<version>\", ...}")
+
     def _plate(self):
         """The floor plate's size in metres, as the building gives it (GET /v1/places), for placing on it."""
         try:
@@ -181,7 +200,8 @@ class PlynthNode(Node):
         return (float(size[0]), float(size[1]))
 
     def _where(self):
-        """(floor, x, z) on the plate, ("map", floor, x, y) in the fleet's map, each followed by its heading and speed
+        """(floor, x, z) on the plate, ("map", floor, x, y) in the fleet's map, ("building", floor, x, y) in the
+        building's own metres, each followed by its heading and speed
         where the pose gives them (plynth.watch sends them with the position), or None: before the first pose, for a
         pose in another frame than the map's, and off the plate. A heading is in the map's own frame with "map", and
         turned by `yaw` onto the plate's, anticlockwise from east, with x and z."""
@@ -193,13 +213,13 @@ class PlynthNode(Node):
                                   " Set pose_topic and pose_type to your localizer's")
             return None
         floor = str(self.get_parameter("floor").value)
-        if self.frame == "map":
+        if self.frame in ("map", "building"):  # the same pose: in the fleet's own map, or the building's frame as its map
             if at[2] and at[2] != self.map_frame:
                 return self._warn(f"A pose in {at[2]}, not {self.map_frame}: not sent. Send your localizer's pose, in"
                                   " your map's frame (map_frame)")
             self._warn(None)
             more = {k: v for k, v in (("heading", at[3]), ("speed", at[4])) if v is not None}
-            return ("map", floor, at[0], at[1], *([more] if more else []))
+            return (self.frame, floor, at[0], at[1], *([more] if more else []))
         if not all(self.plate):
             return None
         c, s = math.cos(self.yaw), math.sin(self.yaw)  # x east and y north (REP 103); the plate's z runs north to south

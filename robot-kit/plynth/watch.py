@@ -44,6 +44,7 @@ HOLD_ACTIONS = ("hold", "stay put")  # at once; "clear and hold" once the robot 
 CLEAR_S = 10  # a "clear and hold" holds by then at the latest: fire and smoke doors close within 10 s (HCAI PIN 69 H)
 POLICY = {"action": "continue", "grace_s": 5}  # until the robot has read its own: the building's default
 READ_S = 5  # the gateway's stream sends a keep-alive every 2 s: this long without a byte, the stream is dead
+LOADED_S = 30  # how often the watch says again which floor files the robot has loaded
 
 
 def holds(notices):
@@ -91,12 +92,16 @@ class Watch:
                  on_passage=None):
         """robot: a RobotClient. on_hold(held, why): called when what the robot must do changes, why a list of reasons
         ("lost the gateway" among them when it's the link). pose(): (floor, x, z), or ("map", floor, map_x, map_y), or
+        ("building", floor, x_m, y_m) in the building's own metres (a robot on the building's frame as its map), or
         None for not now; either may end with {"heading": radians, "speed": metres a second}, each optional, sent with
         the position (heading: anticlockwise from the plan's east with x and z, in your own map with "map"). every: seconds between positions (or heartbeats). on_notices(notices): every change of them.
         on_passage(step): each step of the robot's passages as the stream gives it (a ride's has `arrived`, the floor
         it came to). An error in any is logged, never the end of the stream or of the watch's decisions; on_hold is
-        called again a quarter second later until it takes what the robot must do."""
+        called again a quarter second later until it takes what the robot must do.
+        Set `loaded` to the floor files the robot drives by ({"floor": "1", **layers["1"]} from GET /v1/ros/floors),
+        whenever it loads them: the watch says so to the building at once, and every LOADED_S after."""
         self.robot, self.on_hold, self.pose, self.every, self.on_notices = robot, on_hold, pose, every, on_notices
+        self.loaded, self._loaded_said = None, (None, 0.0)  # what it has loaded; what it last said, and when
         self.clock, self.on_passage = clock, on_passage
         self.policy = dict(POLICY)
         self.notices, self.why, self.held = [], [], False
@@ -241,12 +246,15 @@ class Watch:
                 at = at[:-1] if more else at
                 if at and at[0] == "map":
                     answer = self.robot.map_position(*at[1:], **more)
+                elif at and at[0] == "building":
+                    answer = self.robot.building_position(*at[1:], **more)
                 elif at:
                     answer = self.robot.position(*at, **more)
                 else:
                     answer = self.robot.online()
                 self._heard_now()
                 self._refusal = None
+                self._say_loaded()
                 said = answer.get("hold") if isinstance(answer, dict) else None
                 if isinstance(said, dict) and not self._refused and said.get("why") != holds(self.notices):
                     self._notices(self.robot.notices())  # a second hold on top of a first, too
@@ -259,6 +267,14 @@ class Watch:
             except Exception:
                 pass  # no answer: the link may be gone; _decide sees it
             self._stop.wait(self.every)
+
+    def _say_loaded(self):
+        """The floor files the robot drives by, with a heartbeat: when they change, and every LOADED_S, which tells
+        the building it still has them (a position carries none). A refusal is logged as a position's is."""
+        loaded, (said, when) = self.loaded, self._loaded_said
+        if loaded and (loaded != said or self.clock() - when >= LOADED_S):
+            self._loaded_said = (dict(loaded), self.clock())  # before the call: a refused one isn't sent each second
+            self.robot.online(loaded=loaded)
 
     def _decide(self):
         while not self._stop.is_set():
