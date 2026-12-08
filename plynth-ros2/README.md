@@ -44,6 +44,17 @@ by hand. If no pose has come 5 s after the node starts, its log says what it lis
 topic or message type sends nothing. With each position the node sends which way the robot faces, the pose's own yaw,
 and from odometry how fast it's going: the building's screen draws it facing that way, standing still too.
 
+**On the building's own frame.** A robot that took the building's floor map, or its trip's map, as its map (and
+publishes `map` to `plynth/<floor>` with every value 0) has no map for the building to place: start the node with
+`-p frame:=building`, and the same pose is sent as the building's own metres (`x_m`, `y_m`). With `frame:=map` there,
+every position is refused: "no map frame for your company".
+
+**The floor files your robot drives by.** Whatever loads the building's files into your navigation says which on
+`/plynth/loaded` (`std_msgs/String`, latched): the floor's entry from `GET /v1/ros/floors`' `layers` with `floor`
+added, as JSON, `{"floor": "1", "keepout": "<version>", "map": "<version>", ...}`. The node tells the building with a
+heartbeat, at once and every 30 s, and its people see that your robot has the rules in force, or which file is old.
+Publish it again after each reload.
+
 **On the sandbox**, the node's defaults are kit 0.3.0's, so launch files written for them keep working there:
 odometry (`pose_type` `odometry`, a `nav_msgs/Odometry` on `odom`) placed on the floor plate by hand (`frame` `plate`),
 with a warning, since wheel odometry drifts with every metre and a building holds a robot that drifts off its route as
@@ -96,7 +107,7 @@ support@plynth.build for it.
 
 ## Use it with the sandbox
 
-1. Install the robot kit's client: `pip install https://sandbox.plynth.build/docs/kit/plynth_robot_kit-0.6.4-py3-none-any.whl`
+1. Install the robot kit's client: `pip install https://sandbox.plynth.build/docs/kit/plynth_robot_kit-0.6.5-py3-none-any.whl`
    (on Ubuntu 24.04, add `--break-system-packages`).
 2. Copy `src/plynth_ros_example` and `src/plynth_rmf_adapter` into your workspace's `src/`. For the adapter,
    `apt install ros-jazzy-rmf-lift-msgs ros-jazzy-rmf-door-msgs`. Then `colcon build`.
