@@ -165,6 +165,55 @@ class RobotClient:
         """Withdraw before boarding; a standing car call is released at once. Aboard, report "exited" instead."""
         return self.call("POST", f"/v1/passages/{passage_id}/cancel")
 
+    def through(self, place, move, passage_id=None, every=1.0, keep_trying=60.0, **fields):
+        """Through one door, one crossing or one elevator ride, by `next` alone: no state and no reason to know.
+
+            def move(step):                      # your robot's own driving, and its own sensors
+                return drive_to(MY_SPOTS[step["place"], step["spot"], step["floor"]])
+            step = robot.through("lift", move, from_floor="1", to_floor="2", wait_in_line=True)
+
+        move(step) is called each time there is somewhere new to be: `wait` (stand at the spot), `come`, `go` and
+        `leave`; it returns once the robot is there, and False if it can't: a "go" it couldn't make is withdrawn
+        (outside the car) and False ends the call. A "go" is begun at once or not at all: step["start_within_s"] is
+        how long it's good for. Fields are request()'s. Returns the last step: `done`; `ask_again` (after step
+        ["after_s"] seconds where that isn't None, with a new call); `stop_asking`; or `stay`, where the robot stays put
+        until a person comes. At a car's doors, check in from move (heartbeat, with your own passage_id): it keeps them
+        open. No answer for keep_trying seconds raises URLError: call again
+        with the same passage_id, and it carries on where it was."""
+        passage_id, stood, quiet = passage_id or secrets.token_hex(16), None, None
+        call = lambda: self.request(passage_id, place, **fields)  # noqa: E731  (safe to send again: the same passage)
+        poll = lambda: self.status(passage_id)  # noqa: E731
+        while True:
+            try:
+                answer = call()
+            except urllib.error.URLError:  # the link, not a refusal: what was to be said is said again
+                quiet = quiet or time.monotonic()
+                if time.monotonic() - quiet > keep_trying:
+                    raise
+                time.sleep(every)
+                continue
+            except GatewayError as e:
+                if e.status != 409 or call is poll or stood is None:
+                    raise
+                time.sleep(every)
+                call = poll  # the passage moved on while the robot did: what's true now
+                continue
+            quiet, step = None, answer["next"]
+            do, here = step["do"], (step["do"], step["spot"], step["floor"])
+            if do in ("done", "ask_again", "stop_asking", "stay"):
+                return step
+            if do != "confirm" and stood != here:
+                if move(step) is False and do != "wait":
+                    if not answer["aboard"]:
+                        self.cancel(passage_id)
+                    return False
+            stood = here
+            if step["say"]:
+                call = lambda: self.report(passage_id, step["say"], step["token"])  # noqa: B023, E731
+            else:
+                time.sleep(every)
+                call = poll
+
     # --- the building ---
 
     def heartbeat(self, passage_id):

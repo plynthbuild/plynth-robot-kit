@@ -1,5 +1,19 @@
 # Changelog: the Plynth robot kit
 
+## 0.6.7, 2026-12-25
+
+- `plynth.lineup`: lines your robot's own map up with the building's, by the walls both have. Give it your map's YAML
+  and one spot you know on both; it prints the turn and shift between the two, how much of your walls land on the
+  building's, how much your map bends, and where each door and landing is on your map. Your map stays on your computer.
+  Take the floor from the elevator, never from the match: floors of one outline can both line up.
+
+## 0.6.6, 2026-12-25
+
+- `through(place, move, ...)`: through one door, one crossing or one elevator ride by the status's new `next` alone.
+  Your robot brings one function, `move(step)`, that drives to a spot; the call asks, waits in line, reads clearances
+  back, reports, and says how it ended. It needs a gateway that gives `next` (from December 25, 2026).
+- The ROS 2 node's README installs this version's wheel.
+
 ## 0.6.5, 2026-12-07
 
 From running a real Nav2 stack on the building's files.

@@ -155,7 +155,9 @@ def _ask_for(robot, args):
 # few seconds a turn leaves crossings to the robot's own motion software, which asks, reads back and moves.
 ACTS = {
     "ask": ("Ask to go through", "Ask the building for a door, an elevator ride or a crossing, as this robot. The "
-            "answer is the passage, with its passage_id and state; give your own passage_id to ask again safely. Move "
+            "answer is the passage, with its passage_id, its state and next: what this robot does now (do), where (spot), "
+            "what to report once that's done (say) and how soon to begin (start_within_s; past it, and still outside, "
+            "withdraw and ask again). Do what next says. Give your own passage_id to ask again safely. Move "
             "only on OPEN_COMMANDED (a door: go through, then report passed), CAR_ARRIVED (board and report boarded; "
             "get out at ARRIVED and report exited) or, at a crossing, once you've reported going on CLEARED and the "
             "answer is GOING (then report passed once through). CLEARED lasts 20 seconds: report going only as the robot "
@@ -169,7 +171,8 @@ ACTS = {
                "boarded, exited or assisted. Only what it did.", STEP,
                lambda robot, args: robot.report(args.get("passage_id"), args.get("event"),
                                                 clearance=args.get("clearance"))),
-    "passage": ("A passage now", "One of this robot's passages, as it stands now, with expires_in_s: the seconds left "
+    "passage": ("A passage now", "One of this robot's passages, as it stands now, with next: what this robot does "
+                "now, where and what to report once it's done, and expires_in_s: the seconds left "
                 "before its state lapses on its own (a crossing's clearance: 20).", ONE,
                 lambda robot, args: robot.status(args.get("passage_id"))),
     "withdraw": ("Withdraw", "Withdraw a passage this robot no longer needs, before it boards or goes in.", ONE,

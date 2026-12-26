@@ -37,7 +37,11 @@ Nothing to install: unzip it and run it. Or `pip install` the wheel from the san
    robot = RobotClient(url, robot_id, secret)       # on a building's own computer, add pin="sha256:..." from it
    passage = str(uuid.uuid4())                      # a new ID for each trip; resending the same one is safe
    status = robot.request(passage, "lift", from_floor="1", to_floor="2")
+   status["next"]                                   # what to do now, in one word: wait, go, ask_again ...
    ```
+
+   Or leave the loop to the kit: `robot.through("lift", move, from_floor="1", to_floor="2")`, where `move(step)` is
+   your own function that drives your robot to a spot.
 
 5. **Get sandbox-verified**, with your company's own keys: a test key from `/docs` isn't graded (403). Run your own
    software, not the kit, through the sandbox's scenario places for a while, then:
@@ -72,6 +76,9 @@ gateway on a building's own computer `GATEWAY_TLS_PIN`.
   from `/docs` sends one a second, shown on its own page only; a company's own keys more, a building's in full. A clear and hold is clear, then hold: your
   robot clears any doorway, car or area it's in, then calls `watch.holding()`, which confirms holding and holds it;
   one that hasn't within the notice's `clear_in_s` (10 s at most) is held anyway.
+- `plynth/lineup.py`: your robot's own map lined up with the building's, by their walls: `python3 -m plynth.lineup --env
+  ../plynth-sandbox.env --floor 2 --map floor2.yaml --at secure-door 12.4 3.1`. Your map stays on your computer. It
+  needs the building's floor map, which an owner gives a fleet that works there.
 - `plynth/ask.py`: the building for a model, over MCP (stdio): `plynth-ask`, with the robot's settings in the
   environment. It reads the robot's places, directions, notices and every rule (`GET /v1/rules`), and says what the
   robot is here for. With `--acts`, for your robot's own model running on the robot, it also asks for doors, elevator
