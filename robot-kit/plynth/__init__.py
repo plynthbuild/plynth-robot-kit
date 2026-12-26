@@ -4,4 +4,4 @@ and held when the building says so (plynth.watch), the building for a robot's ow
 (plynth.ask), and your map lined up with the building's (plynth.lineup), standard-library Python 3.9 or later.
 
 Copyright 2026 PLYNTH 3D Inc. Licensed under the Apache License, Version 2.0 (LICENSE)."""
-__version__ = "0.6.7"
+__version__ = "0.6.8"

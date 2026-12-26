@@ -40,6 +40,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import os
 import secrets
 import select
 import ssl
@@ -60,6 +61,28 @@ class GatewayError(Exception):
     def __init__(self, status, body, retry_after=None):
         super().__init__(f"HTTP {status}: {body.get('error', body) if isinstance(body, dict) else body}")
         self.status, self.body, self.retry_after = status, body, retry_after
+
+
+def _read(path):
+    with open(path) as f:
+        return f.read()
+
+
+def _private(text):
+    """A one-way key's private half, as ssh-keygen writes it, or PEM."""
+    from cryptography.hazmat.primitives import serialization
+    load = (serialization.load_ssh_private_key if "OPENSSH PRIVATE KEY" in text
+            else serialization.load_pem_private_key)
+    return load(text.encode(), password=None)
+
+
+def _signer(text):
+    """What signs with that private half: bytes in, the signature out."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = _private(text)
+    return ((lambda message: key.sign(message, ec.ECDSA(hashes.SHA256())))
+            if isinstance(key, ec.EllipticCurvePrivateKey) else key.sign)
 
 
 class _PinnedConnection(http.client.HTTPSConnection):
@@ -83,7 +106,7 @@ class _PinnedConnection(http.client.HTTPSConnection):
 
 class RobotClient:
     def __init__(self, base_url, robot_id, secret, timeout=10, context=None, pin=None, cafile=None, observer=False,
-                 test_run=None, wait_429=10):
+                 test_run=None, wait_429=10, key_file=None, key_days=30):
         """timeout: seconds to wait for an answer (more than the slowest elevator command at your site).
         observer: True for software that only reads on the robot's behalf (an MCP server, a dashboard): its calls
         don't count as the robot being online.
@@ -95,7 +118,11 @@ class RobotClient:
         pin: the gateway certificate's fingerprint from the building, "sha256:<hex>" (colons and case don't matter);
         while the building changes its certificate, the old and the new one, comma-separated.
         cafile: the site's own certificate authority; the gateway's name is checked too.
-        context: an ssl.SSLContext of your own, instead of cafile."""
+        context: an ssl.SSLContext of your own, instead of cafile.
+        key_file: a file only this robot's software reads and writes, for a key that changes by itself: the robot signs
+        with the private key in it, or with `secret` while there's none yet (delete it when a person replaces the key), and online() replaces it once it's
+        key_days old, or half the building's maximum key age where that's sooner (fresh_key). Needs the cryptography
+        library. One process changes a robot's key; any other reads the same file again when it's refused (401)."""
         url = urllib.parse.urlsplit(base_url)
         if url.scheme != "https" and url.hostname not in LOOPBACK:
             raise ValueError(f"{base_url}: use https:// off loopback, verified with pin= or cafile=")
@@ -104,15 +131,15 @@ class RobotClient:
         elif pin and context is None:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # the pin is the check
-        if isinstance(secret, str) and secret.lstrip().startswith("-----BEGIN"):  # a one-way key's private half:
-            from cryptography.hazmat.primitives import serialization  # as ssh-keygen writes it, or PEM
-            from cryptography.hazmat.primitives import hashes
-            from cryptography.hazmat.primitives.asymmetric import ec
-            load = (serialization.load_ssh_private_key if "OPENSSH PRIVATE KEY" in secret
-                    else serialization.load_pem_private_key)
-            key = load(secret.encode(), password=None)
-            secret = ((lambda message: key.sign(message, ec.ECDSA(hashes.SHA256())))
-                      if isinstance(key, ec.EllipticCurvePrivateKey) else key.sign)
+        self.key_file, self.key_days = key_file and os.fspath(key_file), key_days
+        self.key_trouble = None  # why online() couldn't change the key last time it tried, or None
+        self._key_looked, self._key_lock = None, threading.Lock()
+        if self.key_file:
+            import cryptography  # noqa: F401  said now, not on the day the key is due
+            if os.path.exists(self.key_file):
+                secret = _read(self.key_file)
+        if isinstance(secret, str) and secret.lstrip().startswith("-----BEGIN"):
+            secret = _signer(secret)
         self.base_url, self.robot_id, self.secret = base_url.rstrip("/"), robot_id, secret
         self.audience = url.netloc.rpartition("@")[2]  # the gateway's host as this robot reaches it, port included
         self.bound = True  # each call signs a nonce and the audience; False once a gateway older than them answers (call)
@@ -224,6 +251,77 @@ class RobotClient:
         """Who this robot is here: name, model, maker, group and its priority, company and its access, and the
         gateway's clock (`time`) to check yours against."""
         return self.call("GET", "/v1/me")
+
+    KEY_LOOK_S = 3600  # online() looks at the key's age this often
+
+    def fresh_key(self, days=None):
+        """Replace this robot's key if it's due, or finish a change cut off halfway; True if it changed. online() does
+        it by itself where key_file is set; call it for a robot that doesn't use online(). days: due at this age, 0 for
+        now. The new key waits in key_file + ".new" until the building has it in use, so a crash, a lost answer or a
+        full disk never leaves the robot without a key that works: run it again and it carries on."""
+        if not self.key_file:
+            raise ValueError("give RobotClient a key_file to keep the robot's key in")
+        with self._key_lock:
+            new = self.key_file + ".new"
+            if os.path.exists(new):  # cut off halfway: the building may have the new key in use already
+                try:
+                    return self._use_key(new)
+                except GatewayError as e:
+                    if e.status not in (401, 409):
+                        raise  # 401, 409: it never heard of it, or has forgotten it: from the start, with the same key
+            else:
+                me, days = self.me(), self.key_days if days is None else days
+                since, ends = me.get("key_since"), me.get("key_expires")
+                due = min([days * 86400] + ([(ends - since) / 2] if since and ends else []))
+                if since and me["time"] - since < due:
+                    return False
+                self._make_key(new)
+            self.call("POST", "/v1/key", {"public_key": self._public(new)})  # with the key it has: the new one waits
+            return self._use_key(new)
+
+    def _use_key(self, new):
+        """The same call signed with the new key puts it in use; then it takes the old one's place on disk."""
+        signer = _signer(_read(new))
+        other = RobotClient(self.base_url, self.robot_id, signer, self.timeout, self.context, wait_429=self.wait_429)
+        other.pin, other.bound = self.pin, self.bound
+        try:
+            other.call("POST", "/v1/key", {"public_key": self._public(new)})
+        finally:
+            other._connection().close()
+        os.replace(new, self.key_file)
+        self.secret = signer
+        return True
+
+    @staticmethod
+    def _make_key(path):
+        from cryptography.hazmat.primitives import serialization as s
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        pem = Ed25519PrivateKey.generate().private_bytes(s.Encoding.PEM, s.PrivateFormat.PKCS8, s.NoEncryption())
+        part = path + ".part"  # whole on disk, and read by its owner alone, before anything goes to the building
+        with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+            f.write(pem)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(part, path)
+
+    @staticmethod
+    def _public(path):
+        from cryptography.hazmat.primitives import serialization as s
+        return _private(_read(path)).public_key().public_bytes(
+            s.Encoding.PEM, s.PublicFormat.SubjectPublicKeyInfo).decode()
+
+    def _look_at_key(self):
+        """online()'s own look, at most every KEY_LOOK_S: trouble is kept in key_trouble and tried again at the next
+        one, and never stops a heartbeat, since the key it has still works."""
+        now = time.monotonic()
+        if self._key_looked is not None and now - self._key_looked < self.KEY_LOOK_S:
+            return
+        self._key_looked = now
+        try:
+            self.fresh_key()
+            self.key_trouble = None
+        except (GatewayError, OSError, ValueError, KeyError) as e:  # URLError is an OSError; a gateway older than this: 404
+            self.key_trouble = str(e)
 
     def visits(self):
         """This robot's bookings not cancelled and not over, each with what would stop it (`conflicts`)."""
@@ -363,6 +461,8 @@ class RobotClient:
         still on older ones."""
         body = {k: v for k, v in (("battery", battery), ("state", state), ("software", software), ("loaded", loaded))
                 if v is not None}
+        if self.key_file:  # a key that changes by itself
+            self._look_at_key()
         return self.call("POST", "/v1/heartbeat", body)
 
     def map_position(self, floor, map_x, map_y, heading=None, speed=None):

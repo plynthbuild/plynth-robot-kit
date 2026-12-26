@@ -1,5 +1,12 @@
 # Changelog: the Plynth robot kit
 
+## 0.6.8, 2026-12-26
+
+- A key that changes itself: `RobotClient(..., key_file="...")` keeps the robot's one-way key in that file, and
+  `online()` replaces it every 30 days (`key_days=`), or at half the building's maximum key age where that's sooner.
+  `fresh_key()` does it on its own. The old key works a day more, and a change cut off halfway is carried on at the next
+  try. It needs the `cryptography` library, and a gateway from December 26, 2026 on; without `key_file`, nothing changes.
+
 ## 0.6.7, 2026-12-25
 
 - `plynth.lineup`: lines your robot's own map up with the building's, by the walls both have. Give it your map's YAML
