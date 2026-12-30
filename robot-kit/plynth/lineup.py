@@ -10,7 +10,8 @@ It fetches the building's floor map and turns yours until the walls agree.
 Your map never leaves this computer. What it prints is the turn and shift between the two, how well they agree, how
 much your map bends, and where each door and landing is on your map. Those spots place your map on the floor: put four
 or more under Your Map on your company's page, or, in a building, give them to its people (--spots writes them to a
-file).
+file). The turn and shift can't follow a bend: --bend writes all three to a file, and `plynth.inmap` then gives you the
+building's zones, routes and keep-out mask in your map's own meters.
 
 Exits 0 when the maps line up, 1 when they don't, 2 when something is missing.
 """
@@ -36,7 +37,9 @@ ENOUGH = 0.6     # this much of your walls on the building's, or the maps don't 
                  # gave 0.605 or more, and another floor of the same outline up to 0.58. Too close to tell floors by it
 ALIKE = 1.15     # another way round this close to the best one is one too many
 NEAR = 10.0       # m: the walls round a place that say where it is
-GIVE = 0.6       # m: how far a place may be pulled from where the whole map puts it by the walls round it
+GRID = 3.0       # m: how far apart the bend's own shifts are, and it runs straight between them
+STIFF = 0.01     # how much alike neighbouring shifts are held. Of .3, .05 and .01, the best on 36 real maps
+BENDING = 6000   # of your map's wall points, to find the bend by
 
 
 # ---- reading maps
@@ -180,6 +183,54 @@ def _solve(a, b):
     return [det([[b[r] if c == k else a[r][c] for c in range(3)] for r in range(3)]) / d for k in range(3)]
 
 
+class Bent:
+    """A turn and a shift, and then a small shift that changes across the floor: a grid of them, GRID apart."""
+
+    def __init__(self, lined, x0, y0, wide, high):
+        self.lined, self.x0, self.y0, self.wide, self.high = lined, x0, y0, wide, high
+        self.u = [0.0] * (2 * wide * high)  # each grid point's shift: x, y, x, y..
+
+    def corners(self, x, y):
+        """The four grid points round a point of the building's, each with its share. Off the grid, the nearest edge's."""
+        gx = min(max((x - self.x0) / GRID, 0.0), self.wide - 1.001)
+        gy = min(max((y - self.y0) / GRID, 0.0), self.high - 1.001)
+        c, r = int(gx), int(gy)
+        fx, fy, i = gx - c, gy - r, r * self.wide + c
+        return ((i, (1 - fx) * (1 - fy)), (i + 1, fx * (1 - fy)), (i + self.wide, (1 - fx) * fy), (i + self.wide + 1, fx * fy))
+
+    def shift(self, x, y):
+        near = self.corners(x, y)
+        return sum(self.u[2 * i] * s for i, s in near), sum(self.u[2 * i + 1] * s for i, s in near)
+
+    def __call__(self, x, y):
+        x, y = self.lined(x, y)
+        dx, dy = self.shift(x, y)
+        return x + dx, y + dy
+
+    def back(self, x, y):
+        ax, ay = x, y
+        for _ in range(20):  # the bend is gentle, so this settles in a few
+            dx, dy = self.shift(ax, ay)
+            ax, ay = x - dx, y - dy
+        return self.lined.back(ax, ay)
+
+    def save(self, path, floor):
+        """Kept in a file, for plynth.inmap: numbers only, nothing of what your map shows."""
+        k = self.lined
+        Path(path).write_text(json.dumps({"floor": floor, "turn": k.turn, "dx": k.dx, "dy": k.dy, "x0": self.x0, "y0": self.y0,
+                                          "wide": self.wide, "high": self.high, "shifts": [round(u, 4) for u in self.u]}))
+
+    @classmethod
+    def read(cls, path):
+        """The one `save` kept, with the floor it's of as `.floor`."""
+        said = json.loads(Path(path).read_text())
+        bent = cls(Lined(said["turn"], said["dx"], said["dy"]), said["x0"], said["y0"], said["wide"], said["high"])
+        if len(said["shifts"]) != len(bent.u) or not all(map(math.isfinite, said["shifts"])):
+            raise ValueError(f"{path} isn't whole: make it again with plynth.lineup --bend")
+        bent.u, bent.floor = said["shifts"], said["floor"]
+        return bent
+
+
 class Fit:
     """The building's walls, for a map's wall points to be pulled onto."""
 
@@ -195,16 +246,14 @@ class Fit:
         d = self.d
         return d[r][c] * m.res, (d[r][c + 2] - d[r][c - 2]) / 4, (d[r - 2][c] - d[r + 2][c]) / 4
 
-    def pull(self, points, start, rounds, wide=1.0, hold=None):
+    def pull(self, points, start, rounds):
         """Turn and shift `points` from `start` until their walls lie on the building's, by least squares, a point
-        counting for less the farther off it is, so what the plan doesn't show is left out. hold: how far, in meters,
-        it may be moved from `start`. (a Lined, how far off a point is on average, up to a meter.)"""
+        counting for less the farther off it is, so what the plan doesn't show is left out. (a Lined, how far off a point is on average, up to a meter.)"""
         n = len(points)
         mx, my = sum(p[0] for p in points) / n, sum(p[1] for p in points) / n
-        turn, (cx, cy) = start.turn, start(mx, my)
-        fx, fy, lost = cx, cy, 0.0
+        turn, (cx, cy), lost = start.turn, start(mx, my), 0.0
         for i in range(rounds + 1):
-            c, s, width = math.cos(turn), math.sin(turn), max(.15, wide * .85 ** i)
+            c, s, width = math.cos(turn), math.sin(turn), max(.15, .85 ** i)
             h, b, lost = [[1e-6 if r == k else 0.0 for k in range(3)] for r in range(3)], [0.0] * 3, 0.0
             for x, y in points:
                 ax, ay = c * (x - mx) - s * (y - my), s * (x - mx) + c * (y - my)
@@ -220,26 +269,99 @@ class Fit:
                         h[r][k] += w * j[r] * j[k]
             if i == rounds:
                 break
-            if hold:  # as if each tenth of the points said "stay", to within `hold`
-                keep = n / 10 * (.1 / hold) ** 2
-                h[0][0] += keep * NEAR ** 2
-                h[1][1], h[2][2] = h[1][1] + keep, h[2][2] + keep
-                b[0] -= keep * NEAR ** 2 * (turn - start.turn)
-                b[1], b[2] = b[1] - keep * (cx - fx), b[2] - keep * (cy - fy)
             step = _solve(h, b)
             turn, cx, cy = turn + step[0], cx + step[1], cy + step[2]
         c, s = math.cos(turn), math.sin(turn)
         return Lined(turn, cx - c * mx + s * my, cy - s * mx - c * my), lost / n
+
+    def bend(self, points, lined):
+        """`lined`, bent so that more of these wall points lie on the building's (a Bent). For a map already known to be
+        of this floor: a bend finds some agreement on any."""
+        at = [lined(x, y) for x, y in points]
+        x0, y0 = min(p[0] for p in at) - GRID, min(p[1] for p in at) - GRID
+        wide, high = (math.ceil((max(p[k] for p in at) + GRID - o) / GRID) + 1 for k, o in ((0, x0), (1, y0)))
+        bent = Bent(lined, x0, y0, wide, high)
+        at = [(x, y, bent.corners(x, y)) for x, y in at]
+        each = len(at) / len({i for _, _, near in at for i, _ in near})  # points to a grid point
+        # what holds neighbours alike: no kink along a row or a column, no twist in a square, and shifts nearly the same
+        alike = [{} for _ in range(wide * high)]
+        for r in range(high):
+            for c in range(wide):
+                i = r * wide + c
+                for fits, terms, weight in (
+                        (c + 2 < wide, ((i, 1), (i + 1, -2), (i + 2, 1)), 1), (r + 2 < high, ((i, 1), (i + wide, -2), (i + 2 * wide, 1)), 1),
+                        (c + 1 < wide and r + 1 < high, ((i, 1), (i + 1, -1), (i + wide, -1), (i + wide + 1, 1)), 2),
+                        (c + 1 < wide, ((i, 1), (i + 1, -1)), .1), (r + 1 < high, ((i, 1), (i + wide, -1)), .1)):
+                    for j, v in terms if fits else ():
+                        for k, q in terms:
+                            alike[j][k] = alike[j].get(k, 0.0) + weight * v * q
+        for turn in range(30):
+            width, hold = max(.1, .8 * .85 ** turn), STIFF * each * (3 if turn < 15 else 1)
+            h, b = [{k: [v * hold, 0.0, v * hold] for k, v in row.items()} for row in alike], [0.0] * len(bent.u)
+            for i, row in enumerate(h):
+                for k, (v, _, _) in row.items():
+                    b[2 * i] -= v * bent.u[2 * k]
+                    b[2 * i + 1] -= v * bent.u[2 * k + 1]
+                row[i][0] += each * 1e-3  # where your map has no walls, as little shift as may be
+                row[i][2] += each * 1e-3
+            for x, y, near in at:
+                d, gx, gy = self.off(x + sum(bent.u[2 * i] * s for i, s in near), y + sum(bent.u[2 * i + 1] * s for i, s in near))
+                if d >= REACH * .95:
+                    continue
+                w = 1 / (1 + (d / width) ** 2) ** 2
+                xx, xy, yy = w * gx * gx, w * gx * gy, w * gy * gy
+                for i, s in near:
+                    b[2 * i] -= w * d * gx * s
+                    b[2 * i + 1] -= w * d * gy * s
+                    row = h[i]
+                    for k, q in near:
+                        both, cell = s * q, row[k]
+                        cell[0] += xx * both
+                        cell[1] += xy * both
+                        cell[2] += yy * both
+            step = _settle(h, b)
+            bent.u = [u + v for u, v in zip(bent.u, step)]
+            if turn > 15 and max(map(abs, step)) < .003:
+                break
+        return bent
+
+
+def _settle(h, b):
+    """x of h x = b, h in rows of {column: [xx, xy, yy]} for pairs, by conjugate gradients."""
+    x, rest = [0.0] * len(b), b[:]
+    ease = [1 / h[i // 2][i // 2][i % 2 * 2] for i in range(len(b))]
+    rows = [[(2 * k, *v) for k, v in row.items()] for row in h]
+    way = [r * e for r, e in zip(rest, ease)]
+    size = first = sum(r * w for r, w in zip(rest, way))
+    for _ in range(200):
+        if size <= first * 1e-6:
+            break
+        out = []
+        for row in rows:
+            p = q = 0.0
+            for k, xx, xy, yy in row:
+                u, v = way[k], way[k + 1]
+                p += xx * u + xy * v
+                q += xy * u + yy * v
+            out += p, q
+        far = size / sum(w * o for w, o in zip(way, out))
+        x = [a + far * w for a, w in zip(x, way)]
+        rest = [r - far * o for r, o in zip(rest, out)]
+        eased = [r * e for r, e in zip(rest, ease)]
+        size, was = sum(r * e for r, e in zip(rest, eased)), size
+        way = [e + size / was * w for e, w in zip(eased, way)]
+    return x
 
 
 def line_up(theirs, ours, known, places=None, seed=0):
     """Your map (a Map) lined up with the building's (a Map), from spots known on both: [((x, y) on yours, (x, y) on
     the building's), ..], one or more. places: {ID: (x, y)}, the building's. The result, as a dict:
 
-    lined: the turn and shift, a Lined. on_walls: how much of your walls lands on the building's. other: how far off
+    lined: the turn and shift, a Lined. bent: that and the bend in your map, a Bent. on_walls: how much of your walls lands on the building's. other: how far off
     the best other way round is, as a share of this one's (under ALIKE, the two can't be told apart). spots: each place
-    your map covers, with where the walls round it put it on your map. bend_m: how far those are from where the one
-    turn and shift puts them, all but one in twenty. ok, and why not."""
+    your map covers, with where the walls put it on your map, bend and all. bend_m: how far those are from where the one
+    turn and shift puts them, all but one in twenty. ok, and why not. A map that isn't ok is never bent: it has no bent,
+    no spots and no bend_m."""
     rng = random.Random(seed)
     walls = theirs.walls()
     if len(walls) < 100:
@@ -268,22 +390,21 @@ def line_up(theirs, ours, known, places=None, seed=0):
     lined, lost = best[0]
     rest = [t[1] for t in best[1:] if not there(t[0], lined)]
     on = sum(fit.off(*lined(x, y))[0] <= ON_WALL for x, y in points) / len(points)
-    spots, moved = {}, []
-    for name, (x, y) in (places or {}).items():
+    other = min(rest) / max(lost, 1e-9) if rest else math.inf
+    why = ("the building looks alike another way round: give a second --at, well away from the first"
+           if other < ALIKE and len(known) < 2 else
+           f"only {on:.0%} of your walls land on the building's: check the floor, the --at spots, and that your map is of"
+           " this building" if on < ENOUGH else None)
+    # right or wrong is settled by here, before the bend: bending gives any two floors more walls in common
+    bent, spots, moved = None if why else fit.bend(rng.sample(walls, min(BENDING, len(walls))), lined), {}, []
+    for name, (x, y) in (places or {}).items() if bent else ():
         at = lined.back(x, y)
-        near = [p for p in walls if math.dist(p, at) < NEAR]
-        if len(near) < 60:  # your map doesn't go there
+        if sum(math.dist(p, at) < NEAR for p in walls) < 60:  # your map doesn't go there
             continue
-        here, _ = fit.pull(rng.sample(near, min(500, len(near))), lined, 15, wide=.5, hold=GIVE)
-        spots[name] = here.back(x, y)
+        spots[name] = bent.back(x, y)
         moved.append(math.dist(spots[name], at))
-    out = {"lined": lined, "on_walls": on, "other": min(rest) / max(lost, 1e-9) if rest else math.inf, "spots": spots,
-           "bend_m": sorted(moved)[math.ceil(.95 * len(moved)) - 1] if moved else None}
-    out["why"] = ("the building looks alike another way round: give a second --at, well away from the first"
-                  if out["other"] < ALIKE and len(known) < 2 else
-                  f"only {on:.0%} of your walls land on the building's: check the floor, the --at spots, and that your map"
-                  " is of this building" if on < ENOUGH else None)
-    return out | {"ok": out["why"] is None}
+    return {"lined": lined, "bent": bent, "on_walls": on, "other": other, "spots": spots,
+            "bend_m": sorted(moved)[math.ceil(.95 * len(moved)) - 1] if moved else None, "why": why, "ok": why is None}
 
 
 def main(argv=None):
@@ -294,6 +415,7 @@ def main(argv=None):
     parser.add_argument("--at", nargs=3, action="append", required=True, metavar=("PLACE", "X", "Y"),
                         help="a place's ID, and where your map has it, in meters")
     parser.add_argument("--spots", help="write the spots known on both to this file, as JSON")
+    parser.add_argument("--bend", help="write the turn, the shift and the bend to this file, for plynth.inmap")
     args = parser.parse_args(argv)
     env = {**os.environ, **(env_file(args.env) if args.env else {})}
     missing = [k for k in ("GATEWAY_URL", "GATEWAY_ROBOT_ID", "GATEWAY_ROBOT_SECRET") if not env.get(k)]
@@ -335,6 +457,9 @@ def main(argv=None):
         print(f"Your map bends: places are up to {got['bend_m']:.2f} m from where that puts them.")
     for name, (x, y) in sorted(got["spots"].items()):
         print(f"  {name}: x {x:.2f}, y {y:.2f} on your map")
+    if args.bend:
+        got["bent"].save(args.bend, args.floor)
+        print(f"For the building's zones, routes and keep-out mask on your map, bend and all: python3 -m plynth.inmap --bend {args.bend} --out DIR")
     if args.spots:
         Path(args.spots).write_text(json.dumps({"floor": args.floor, "bend_m": got["bend_m"], "spots": [
             {"place": n, "x": round(x, 3), "y": round(y, 3)} for n, (x, y) in sorted(got["spots"].items())]}, indent=1))

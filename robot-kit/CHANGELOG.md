@@ -1,5 +1,30 @@
 # Changelog: the Plynth robot kit
 
+## 0.6.11, 2026-12-30
+
+- The sandbox now also runs the kit's MCP server for you at `/mcp`, so an AI app can connect with nothing downloaded:
+  see [MCP server](https://sandbox.plynth.build/docs/mcp). `plynth.ask` and its tools work as before.
+  `plynth-sandbox.env` has one more line, `PLYNTH_MCP_KEY`, which the kit doesn't use.
+
+## 0.6.10, 2026-12-29
+
+- `plynth.inmap`: the building's zones, route network and keep-out mask written in your robot's own map, bend and all,
+  for a robot that keeps its own map. Run `plynth.lineup` with `--bend FILE` once, then
+  `python3 -m plynth.inmap --bend FILE --out DIR` each time the building's versions change. Load what it writes with no
+  transform. An area covers where the bend puts it, where the turn and shift alone put it, and all between, so it only
+  ever gets wider; the areas robots are sent to (holding, charging, drop and home) are bent and no wider. On 36 public
+  maps of real floors, a half-meter square kept out round a place covered it 91 times in 100, from 66 by the turn and
+  shift alone. Go on staying `may_be_off_m` farther away.
+- `plynth.lineup --bend FILE` writes the turn, shift and bend. Nothing your map shows is in it, and nothing is sent.
+- The MCP server, `plynth.ask`, calls itself `plynth` in your AI app, with the kit's version. It was `ask-the-building`.
+
+## 0.6.9, 2026-12-29
+
+- `plynth.lineup` follows the bend in your robot's map. Where each door and landing is on your map now comes from the
+  walls of the whole floor, bent to fit, not from the ones round it alone. On 36 public maps of real floors, half the
+  places came out within 0.12 m, from 0.17, and 95 in 100 within 0.36 m, from 0.44. The turn and shift it prints are
+  the same as before, and can't bend: near a door, go by its own spot. A map that doesn't line up is never bent.
+
 ## 0.6.8, 2026-12-26
 
 - A key that changes itself: `RobotClient(..., key_file="...")` keeps the robot's one-way key in that file, and

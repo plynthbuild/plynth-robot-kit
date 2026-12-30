@@ -79,6 +79,9 @@ gateway on a building's own computer `GATEWAY_TLS_PIN`.
 - `plynth/lineup.py`: your robot's own map lined up with the building's, by their walls: `python3 -m plynth.lineup --env
   ../plynth-sandbox.env --floor 2 --map floor2.yaml --at secure-door 12.4 3.1`. Your map stays on your computer. It
   needs the building's floor map, which an owner gives a fleet that works there.
+- `plynth/inmap.py`: the building's zones, routes and keep-out mask in your robot's own map, following its bend. Add
+  `--bend floor2-bend.json` to the line above, then `python3 -m plynth.inmap --env ../plynth-sandbox.env --bend
+  floor2-bend.json --out building-in-my-map`. Keep-out areas only ever get wider.
 - `plynth/ask.py`: the building for a model, over MCP (stdio): `plynth-ask`, with the robot's settings in the
   environment. It reads the robot's places, directions, notices and every rule (`GET /v1/rules`), and says what the
   robot is here for. With `--acts`, for your robot's own model running on the robot, it also asks for doors, elevator

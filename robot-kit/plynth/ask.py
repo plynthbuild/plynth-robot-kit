@@ -28,6 +28,7 @@ from urllib.error import URLError
 from urllib.parse import quote
 
 from plynth.client import GatewayError, RobotClient
+from plynth.conformance import KIT_VERSION
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # MCP versions with a handshake, newest first
 # MCP 2026-07-28 has none (the robotics review, 2026-10-29): each request names its version in _meta, server/discover
@@ -114,7 +115,7 @@ TOOLS = {  # name: (title, description, input schema, the robot API call)
               FLOOR, _rules),
 }
 TALKS = {"say"}  # recorded in the owner's log, so not read only; never destructive
-SERVER = ("ask-the-building", INSTRUCTIONS, TOOLS, TALKS)  # name, instructions, tools, those not read only
+SERVER = ("plynth", INSTRUCTIONS, TOOLS, TALKS)  # name, instructions, tools, those not read only
 
 # A robot's own model, on the robot (--acts; Peter, 2026-10-28: "robots will have their own foundation models and be
 # able to make their own decisions, but we want plynth to be able to control access"): it also asks for each door, ride
@@ -184,7 +185,7 @@ ACT_INSTRUCTIONS = ("You run one robot in a building, with that robot's own key.
                     "('report'), and treat no answer as not authorized. The building's holds, an emergency and the "
                     "fire alarm always win, and the robot's own safety comes first. Say times in the building's local "
                     "time.")
-ACTING = ("ask-the-building", ACT_INSTRUCTIONS, TOOLS | ACTS, TALKS | set(ACTS))
+ACTING = ("plynth", ACT_INSTRUCTIONS, TOOLS | ACTS, TALKS | set(ACTS))
 _peer = {"capabilities": {}, "lines": iter(()), "waiting": [], "asked": 0,  # the client on stdio, as serve() reads it
          "version": None}  # the version its handshake settled on, if it made one
 
@@ -209,9 +210,11 @@ def confirm(message):
     return False
 
 
-def handle(message, connect, server=SERVER):
+def handle(message, connect, server=SERVER, peer=None):
     """One JSON-RPC message in, its answer out, or None for a notification. connect() returns the client the tools
-    call (a RobotClient here); `server` is (name, instructions, tools, those not read only), for plynth.ask_people."""
+    call (a RobotClient here); `server` is (name, instructions, tools, those not read only), for plynth.ask_people. `peer` is
+    the client asking: the one on stdio, or over HTTP (gateway.mcphttp) one of many, each its own."""
+    peer = _peer if peer is None else peer
     label, instructions, tools, talks = server
     if not isinstance(message, dict):
         return _error(None, -32600, "not a JSON-RPC request")
@@ -225,13 +228,13 @@ def handle(message, connect, server=SERVER):
     if asked is not None and asked not in (STATELESS, *VERSIONS):
         return _error(mid, -32022, f"unsupported protocol version: {asked!r}",
                       {"supported": [STATELESS, *VERSIONS], "requested": asked})
-    me = {"name": label, "version": "0.1.0"}
+    me = {"name": label, "version": KIT_VERSION}
     if method == "initialize":
         can = params.get("capabilities")
-        _peer["capabilities"] = can if isinstance(can, dict) else {}
+        peer["capabilities"] = can if isinstance(can, dict) else {}
         wanted = params.get("protocolVersion")
-        _peer["version"] = wanted if wanted in VERSIONS else VERSIONS[0]
-        result = {"protocolVersion": _peer["version"], "capabilities": {"tools": {}}, "serverInfo": me,
+        peer["version"] = wanted if wanted in VERSIONS else VERSIONS[0]
+        result = {"protocolVersion": peer["version"], "capabilities": {"tools": {}}, "serverInfo": me,
                   "instructions": instructions}
     elif method == "server/discover":  # who it is goes in _meta (below), as 2026-07-28 has it; cacheable, as a list is
         result = {"supportedVersions": [STATELESS, *VERSIONS], "capabilities": {"tools": {}},
@@ -246,7 +249,7 @@ def handle(message, connect, server=SERVER):
                   **({"ttlMs": 3_600_000, "cacheScope": "public"} if asked == STATELESS else {})}  # fixed for a run
     elif method == "tools/call" and isinstance(name, str) and name in tools:
         args = params.get("arguments") or {}
-        structured = asked is not None or _peer.get("version") not in UNSTRUCTURED
+        structured = asked is not None or peer.get("version") not in UNSTRUCTURED
         result = call(connect, name, args, tools, structured) if isinstance(args, dict) else _text(
             "Can't ask: arguments must be an object", error=True)
     elif method == "tools/call":
@@ -273,10 +276,10 @@ def call(connect, name, args, tools=TOOLS, structured=True):
         {"structuredContent": answer if isinstance(answer, dict) else {"result": answer}} if structured else {})
 
 
-def respond(message, connect, server=SERVER):
+def respond(message, connect, server=SERVER, peer=None):
     """handle(), with JSON-RPC's internal error for anything unforeseen, so one message never stops the server."""
     try:
-        return handle(message, connect, server)
+        return handle(message, connect, server, peer)
     except Exception as e:  # the last resort: answer and log it, never exit (eng review R5)
         print(f"{server[0]}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         return _error(message.get("id") if isinstance(message, dict) else None, -32603,

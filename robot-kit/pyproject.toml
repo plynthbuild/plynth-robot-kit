@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "plynth-robot-kit"
-version = "0.6.8"
+version = "0.6.11"
 description = "The reference client and conformance check for Plynth's robot API"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -16,6 +16,7 @@ plynth-conformance = "plynth.conformance:main"
 plynth-grade = "plynth.grade:main"
 plynth-ask = "plynth.ask:main"
 plynth-lineup = "plynth.lineup:main"
+plynth-inmap = "plynth.inmap:main"
 
 [tool.setuptools]
 packages = ["plynth"]
